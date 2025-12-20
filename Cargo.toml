@@ -1,0 +1,17 @@
+[package]
+name = "linkerd-trust-anchors"
+version = "0.1.0"
+edition = "2021"
+description = "SHA-256 trust anchor pinning for the Linkerd proxy"
+license = "Apache-2.0"
+
+[dependencies]
+aws-lc-rs = { version = "1.19", default-features = false, features = ["non-fips"] }
+hex = "0.4"
+rustls = { version = "0.23.46", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[dev-dependencies]
+serde_json = "1"
+rcgen = { version = "0.14.8", default-features = false, features = ["pem", "aws_lc_rs"] }
