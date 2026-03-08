@@ -8,8 +8,13 @@ const CA1: &[u8] = include_bytes!("fixtures/ca1.pem");
 const CA2: &[u8] = include_bytes!("fixtures/ca2.pem");
 const CA1_PIN: &str = "sha256:aef7ca73321a07c0a06e049dd846527d4ea093991246d0368679daff14e1f8fb";
 const CA2_PIN: &str = "sha256:ed1d07ffc1ba494c5b28b36888801d9e1687089d13b584c441cd32f22e742b80";
+const ROOTS_ENV: &str = "LINKERD2_PROXY_IDENTITY_TRUST_ANCHORS";
+const PINS_ENV: &str = "LINKERD2_PROXY_IDENTITY_TRUST_ANCHOR_SHA256_PINS";
+
 fn cli() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_linkerd-trust-anchors"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_linkerd-trust-anchors"));
+    command.env_remove(ROOTS_ENV).env_remove(PINS_ENV);
+    command
 }
 
 fn fixture(name: &str) -> PathBuf {
@@ -123,6 +128,11 @@ fn argument_errors() {
         ),
         (vec!["--unknown"], "unknown option --unknown"),
         (vec!["-", "-"], "expected one PEM bundle"),
+        (vec!["inspect", "--env", "-"], "--env cannot be combined"),
+        (
+            vec!["inspect", "--env", "--pins", CA1_PIN],
+            "--env cannot be combined",
+        ),
     ] {
         let output = cli().args(args).output().unwrap();
         assert_eq!(output.status.code(), Some(2));
@@ -131,4 +141,33 @@ fn argument_errors() {
         assert!(stderr.contains(message), "{}", stderr);
         assert!(stderr.contains("Usage:"));
     }
+}
+
+#[test]
+fn inspect_env() {
+    let roots = std::str::from_utf8(CA1).unwrap();
+    let output = cli()
+        .args(["inspect", "--env", "--json"])
+        .env(ROOTS_ENV, roots)
+        .env(PINS_ENV, format!("{CA2_PIN},{CA1_PIN}"))
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let report = serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
+    assert_eq!(
+        report,
+        serde_json::json!({"loaded": [CA1_PIN], "allowed": [CA1_PIN, CA2_PIN]})
+    );
+
+    let output = cli()
+        .args(["inspect", "--env"])
+        .env(ROOTS_ENV, roots)
+        .env(PINS_ENV, CA2_PIN)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8(output.stderr)
+        .unwrap()
+        .contains("unapproved fingerprint"));
 }

@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod proxy;
+
 use linkerd_trust_anchors::{inspect, PinSet, Report};
 use std::{
     env,
@@ -13,17 +15,20 @@ use std::{
 
 const USAGE: &str = "Usage:
   linkerd-trust-anchors inspect [--json] [--pins <allowlist>] <bundle.pem|->
+  linkerd-trust-anchors inspect [--json] --env
 
 Inspect a PEM trust bundle and print its SHA-256 pins. Pass - to read stdin.
---pins takes a comma-separated list of sha256:<hex> pins.";
+--pins takes a comma-separated list of sha256:<hex> pins.
+--env reads the trust bundle and required pins from the proxy's environment.";
 
 enum Command {
     Help,
-    Inspect {
-        path: PathBuf,
-        pins: Option<PinSet>,
-        json: bool,
-    },
+    Inspect { source: Source, json: bool },
+}
+
+enum Source {
+    Bundle { path: PathBuf, pins: Option<PinSet> },
+    Environment,
 }
 
 impl Command {
@@ -43,6 +48,7 @@ impl Command {
         let mut path = None;
         let mut pins = None;
         let mut json = false;
+        let mut environment = false;
         let mut after_separator = false;
 
         while let Some(arg) = args.next() {
@@ -50,6 +56,7 @@ impl Command {
             match option {
                 Some("--help" | "-h") => return Ok(Self::Help),
                 Some("--") => after_separator = true,
+                Some("--env") => environment = true,
                 Some("--json") => json = true,
                 Some("--pins") => {
                     if pins.is_some() {
@@ -71,8 +78,18 @@ impl Command {
             }
         }
 
-        let path = path.ok_or("a PEM bundle is required")?;
-        Ok(Self::Inspect { path, pins, json })
+        let source = if environment {
+            if path.is_some() || pins.is_some() {
+                return Err("--env cannot be combined with a bundle path or --pins".into());
+            }
+            Source::Environment
+        } else {
+            Source::Bundle {
+                path: path.ok_or("a PEM bundle is required")?,
+                pins,
+            }
+        };
+        Ok(Self::Inspect { source, json })
     }
 
     fn execute(self) -> Result<(), Box<dyn Error>> {
@@ -80,8 +97,8 @@ impl Command {
             Self::Help => {
                 writeln!(io::stdout().lock(), "{USAGE}")?;
             }
-            Self::Inspect { path, pins, json } => {
-                let report = inspect_bundle(path, pins)?;
+            Self::Inspect { source, json } => {
+                let report = source.inspect()?;
                 write_report(&report, json, io::stdout().lock())?;
             }
         }
@@ -89,15 +106,22 @@ impl Command {
     }
 }
 
-fn inspect_bundle(path: PathBuf, pins: Option<PinSet>) -> Result<Report, Box<dyn Error>> {
-    let pem = if path.as_os_str() == "-" {
-        let mut buf = Vec::new();
-        io::stdin().lock().read_to_end(&mut buf)?;
-        buf
-    } else {
-        fs::read(&path).map_err(|error| format!("could not read {}: {error}", path.display()))?
-    };
-    Ok(inspect(&pem, pins.as_ref())?)
+impl Source {
+    fn inspect(self) -> Result<Report, Box<dyn Error>> {
+        let Self::Bundle { path, pins } = self else {
+            return Ok(proxy::Bundle::from_env()?.inspect()?);
+        };
+
+        let pem = if path.as_os_str() == "-" {
+            let mut buf = Vec::new();
+            io::stdin().lock().read_to_end(&mut buf)?;
+            buf
+        } else {
+            fs::read(&path)
+                .map_err(|error| format!("could not read {}: {error}", path.display()))?
+        };
+        Ok(inspect(&pem, pins.as_ref())?)
+    }
 }
 
 fn write_report(report: &Report, json: bool, mut stdout: impl Write) -> Result<(), Box<dyn Error>> {
