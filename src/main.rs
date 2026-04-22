@@ -16,14 +16,23 @@ use std::{
 const USAGE: &str = "Usage:
   linkerd-trust-anchors inspect [--json] [--pins <allowlist>] <bundle.pem|->
   linkerd-trust-anchors inspect [--json] --env
+  linkerd-trust-anchors run -- <proxy-executable> [proxy-args...]
 
 Inspect a PEM trust bundle and print its SHA-256 pins. Pass - to read stdin.
 --pins takes a comma-separated list of sha256:<hex> pins.
---env reads the trust bundle and required pins from the proxy's environment.";
+--env reads the trust bundle and required pins from the proxy's environment.
+run validates that environment before executing the proxy on Unix.";
 
 enum Command {
     Help,
-    Inspect { source: Source, json: bool },
+    Inspect {
+        source: Source,
+        json: bool,
+    },
+    Run {
+        program: OsString,
+        args: Vec<OsString>,
+    },
 }
 
 enum Source {
@@ -36,6 +45,20 @@ impl Command {
         let mut args = args.peekable();
         match args.peek().and_then(|arg| arg.to_str()) {
             Some("--help" | "-h" | "help") => Ok(Self::Help),
+            Some("run") => {
+                args.next();
+                if !args.next().is_some_and(|arg| arg == "--") {
+                    return Err("run requires -- followed by a proxy executable".into());
+                }
+                let program = args.next().ok_or("missing proxy executable after --")?;
+                if program.is_empty() {
+                    return Err("proxy executable must be nonempty".into());
+                }
+                Ok(Self::Run {
+                    program,
+                    args: args.collect(),
+                })
+            }
             Some("inspect") => {
                 args.next();
                 Self::parse_inspect(args)
@@ -97,6 +120,7 @@ impl Command {
             Self::Help => {
                 writeln!(io::stdout().lock(), "{USAGE}")?;
             }
+            Self::Run { program, args } => proxy::run(program, args)?,
             Self::Inspect { source, json } => {
                 let report = source.inspect()?;
                 write_report(&report, json, io::stdout().lock())?;

@@ -133,6 +133,9 @@ fn argument_errors() {
             vec!["inspect", "--env", "--pins", CA1_PIN],
             "--env cannot be combined",
         ),
+        (vec!["run", "linkerd2-proxy"], "run requires --"),
+        (vec!["run", "--"], "missing proxy executable"),
+        (vec!["run", "--", ""], "proxy executable must be nonempty"),
     ] {
         let output = cli().args(args).output().unwrap();
         assert_eq!(output.status.code(), Some(2));
@@ -170,4 +173,104 @@ fn inspect_env() {
     assert!(String::from_utf8(output.stderr)
         .unwrap()
         .contains("unapproved fingerprint"));
+}
+
+#[cfg(unix)]
+mod launch {
+    use super::*;
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+    fn proxy_command() -> Command {
+        let mut command = cli();
+        command.args(["run", "--", "/bin/sh", "-c", "printf 'proxy started\\n'"]);
+        command
+    }
+
+    fn assert_denied(output: Output, error: &str) {
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty(), "the proxy ran unexpectedly");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(error), "{stderr}");
+    }
+
+    #[test]
+    fn invalid_pin_env() {
+        let roots = std::str::from_utf8(CA1).unwrap();
+        for (pins, error) in [
+            (None, format!("{PINS_ENV} must be set")),
+            (Some(""), "at least one trust anchor pin".into()),
+            (Some("sha256:abc"), "invalid trust anchor pin".into()),
+            (Some(CA2_PIN), "unapproved fingerprint".into()),
+        ] {
+            let mut command = proxy_command();
+            command.env(ROOTS_ENV, roots);
+            if let Some(pins) = pins {
+                command.env(PINS_ENV, pins);
+            }
+            assert_denied(command.output().unwrap(), &error);
+        }
+    }
+
+    #[test]
+    fn invalid_bundle_env() {
+        let output = proxy_command().env(PINS_ENV, CA1_PIN).output().unwrap();
+        assert_denied(output, &format!("{ROOTS_ENV} must be set"));
+
+        for (pem, error) in [
+            (Vec::new(), "no trust anchor certificates"),
+            (
+                b"-----BEGIN CERTIFICATE-----\n".to_vec(),
+                "invalid trust anchor PEM",
+            ),
+            (
+                [CA1, CA2].join(&b'\n'),
+                "certificate 2 has an unapproved fingerprint",
+            ),
+        ] {
+            let output = proxy_command()
+                .env(PINS_ENV, CA1_PIN)
+                .env(ROOTS_ENV, OsString::from_vec(pem))
+                .output()
+                .unwrap();
+            assert_denied(output, error);
+        }
+    }
+
+    #[test]
+    fn non_utf8_bundle() {
+        let output = proxy_command()
+            .env(PINS_ENV, CA1_PIN)
+            .env(ROOTS_ENV, OsString::from_vec(vec![0xff]))
+            .output()
+            .unwrap();
+        assert_denied(output, &format!("{ROOTS_ENV} must contain valid UTF-8"));
+    }
+
+    #[test]
+    fn proxy_receives_checked_bundle() {
+        let script = r#"printf '%s\n%s' "$1" "$LINKERD2_PROXY_IDENTITY_TRUST_ANCHORS"; exit 37"#;
+        let argument = "proxy label; blue";
+        let roots = format!("local trust roots\r\n{}", std::str::from_utf8(CA1).unwrap());
+        let output = cli()
+            .args(["run", "--", "/bin/sh", "-c", script, "sh", argument])
+            .env(PINS_ENV, CA1_PIN)
+            .env(ROOTS_ENV, &roots)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(37));
+        assert!(output.stderr.is_empty());
+        assert_eq!(output.stdout, format!("{argument}\n{roots}").into_bytes());
+    }
+
+    #[test]
+    fn missing_proxy_executable() {
+        let output = cli()
+            .args(["run", "--"])
+            .arg(fixture("missing-proxy"))
+            .env(PINS_ENV, CA1_PIN)
+            .env(ROOTS_ENV, std::str::from_utf8(CA1).unwrap())
+            .output()
+            .unwrap();
+        assert_denied(output, "could not execute");
+    }
 }

@@ -1,5 +1,5 @@
 use linkerd_trust_anchors::{inspect, LoadError, PinSet, Report};
-use std::env;
+use std::{env, error::Error, ffi::OsString};
 
 const ROOTS_ENV: &str = "LINKERD2_PROXY_IDENTITY_TRUST_ANCHORS";
 const PINS_ENV: &str = "LINKERD2_PROXY_IDENTITY_TRUST_ANCHOR_SHA256_PINS";
@@ -28,4 +28,24 @@ fn required_env(key: &str) -> Result<String, String> {
         env::VarError::NotPresent => format!("{key} must be set"),
         env::VarError::NotUnicode(_) => format!("{key} must contain valid UTF-8"),
     })
+}
+
+#[cfg(unix)]
+pub(super) fn run(program: OsString, args: Vec<OsString>) -> Result<(), Box<dyn Error>> {
+    use std::{os::unix::process::CommandExt, process::Command};
+
+    let bundle = Bundle::from_env()?;
+    bundle.inspect()?;
+
+    // Pass the exact PEM we just checked.
+    let error = Command::new(&program)
+        .args(args)
+        .env(ROOTS_ENV, bundle.pem)
+        .exec();
+    Err(format!("could not execute {}: {error}", program.to_string_lossy()).into())
+}
+
+#[cfg(not(unix))]
+pub(super) fn run(_: OsString, _: Vec<OsString>) -> Result<(), Box<dyn Error>> {
+    Err("the proxy launcher requires Unix".into())
 }
