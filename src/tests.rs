@@ -43,6 +43,26 @@ fn fingerprint_is_independent_of_pem_formatting() {
 }
 
 #[test]
+fn reissued_root_with_same_key_needs_a_new_pin() {
+    let key = rcgen::KeyPair::generate().unwrap();
+    let mut params = rcgen::CertificateParams::default();
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params.serial_number = Some(rcgen::SerialNumber::from(1_u64));
+    let original = params.self_signed(&key).unwrap();
+    params.serial_number = Some(rcgen::SerialNumber::from(2_u64));
+    let renewed = params.self_signed(&key).unwrap();
+
+    let original_pin = CertificatePin::new(original.der());
+    let renewed_pin = CertificatePin::new(renewed.der());
+    assert_ne!(original_pin, renewed_pin);
+    let allowed = original_pin.to_string().parse().unwrap();
+    assert!(matches!(
+        inspect(renewed.pem().as_bytes(), Some(&allowed)),
+        Err(LoadError::Unapproved { pin, .. }) if pin == renewed_pin
+    ));
+}
+
+#[test]
 fn pin_set_normalization() {
     let upper = format!("sha256:{}", CA2_PIN[PIN_PREFIX.len()..].to_uppercase());
     let pins: PinSet = format!("  {upper} , {CA1_PIN},  {CA2_PIN}\n")
@@ -103,6 +123,24 @@ fn rejects_unapproved_second_certificate() {
         error,
         LoadError::Unapproved { position: 2, pin } if pin.to_string() == CA2_PIN
     ));
+}
+
+#[test]
+fn rotation_overlap() {
+    let pins = format!("{CA1_PIN},{CA2_PIN}").parse().unwrap();
+    let mixed = bundle(&[CA1, CA2]);
+    for (pem, loaded) in [
+        (CA1, vec![CA1_PIN]),
+        (&mixed, vec![CA1_PIN, CA2_PIN]),
+        (CA2, vec![CA2_PIN]),
+    ] {
+        let (roots, report) = load(pem, Some(&pins)).unwrap();
+        assert_eq!(roots.len(), loaded.len());
+        assert_eq!(
+            serde_json::to_value(report).unwrap(),
+            serde_json::json!({"loaded": loaded, "allowed": [CA1_PIN, CA2_PIN]})
+        );
+    }
 }
 
 #[test]
