@@ -133,6 +133,8 @@ pub fn inspect(pem: &[u8], pins: Option<&PinSet>) -> Result<Report, LoadError> {
 }
 
 /// Load X.509 roots into a Rustls trust store and report their certificate fingerprints.
+///
+/// An allowlist must cover every certificate in `pem` and may include extra pins.
 pub fn load(pem: &[u8], pins: Option<&PinSet>) -> Result<(RootCertStore, Report), LoadError> {
     let mut roots = RootCertStore::empty();
     let mut loaded = BTreeSet::new();
