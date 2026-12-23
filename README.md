@@ -46,3 +46,7 @@ a report or to `linkerd_trust_anchors::load` to also get a Rustls trust store.
 Run `cargo test --locked` to test the crate. The certificates in
 `tests/fixtures` come from the
 [Linkerd proxy test fixtures](https://github.com/linkerd/linkerd2-proxy/tree/e21d4a50f5ed4e42ecea88afc81640c12d45bd3b/linkerd/tls/test-util/src/testdata).
+
+## Author
+
+Leslie Polzer, freelance IT security consultant: [it-security-freelancer.de](https://it-security-freelancer.de/) (German)
